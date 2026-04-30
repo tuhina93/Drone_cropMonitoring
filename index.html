@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Crop Health Monitoring</title>
+
+    <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+    <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+    <style>
+        body { margin: 0; font-family: Arial; }
+
+        /* ===== HEADER (GREEN) ===== */
+        .header {
+            position: relative;
+            background: #2e7d32;   /* 🌿 Green */
+            color: white;
+            text-align: center;
+            padding: 12px;
+            font-size: 20px;
+            font-weight: bold;
+        }
+
+        .logo-left, .logo-right {
+            position: absolute;
+            top: 5px;
+        }
+
+        .logo-left { left: 10px; }
+        .logo-right { right: 10px; }
+
+        .logo-left img, .logo-right img {
+            height: 40px;
+        }
+
+        /* ===== MAP ===== */
+        #map {
+            height: calc(100vh - 60px);
+        }
+
+        /* ===== SIDEBAR (MOVED RIGHT) ===== */
+        .sidebar {
+            position: absolute;
+            top: 80px;
+            right: 10px;   /* 🔥 moved from left → right */
+            z-index: 1000;
+            background: white;
+            padding: 10px;
+            border-radius: 8px;
+            box-shadow: 0 0 8px rgba(0,0,0,0.3);
+        }
+
+        /* ===== LEGEND ===== */
+        .legend {
+            position: absolute;
+            bottom: 20px;
+            right: 10px;
+            background: white;
+            padding: 10px;
+            border-radius: 6px;
+            z-index: 1000;
+            display: none;
+            box-shadow: 0 0 6px rgba(0,0,0,0.3);
+        }
+
+        .gradient {
+            width: 200px;
+            height: 12px;
+        }
+    </style>
+</head>
+
+<body>
+
+<!-- ===== HEADER ===== -->
+<div class="header">
+    <div class="logo-left">
+        <img src="scsl_logo.png">
+    </div>
+
+    Plotwise Crop Monitoring using Drone Data
+
+    <div class="logo-right">
+        <img src="jk_risk_logo.png">
+    </div>
+</div>
+
+<!-- ===== SIDEBAR ===== -->
+<div class="sidebar">
+    <b>Select Layer</b><br><br>
+    <select id="layerSelect">
+        <option value="plot">Plot View</option>
+        <option value="ortho">Ortho </option>
+        <option value="fcc">FCC</option>
+        <option value="ndvi">NDVI</option>
+        <option value="ndre">NDRE</option>
+    </select>
+</div>
+
+<div id="map"></div>
+<div class="legend" id="legendBox"></div>
+
+<script>
+
+// ================= MAP =================
+var map = L.map('map').setView([25.848, 78.231], 16);
+
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+// ================= BOUNDS =================
+var bounds = [
+    [25.844648967031844, 78.22734428684021],
+    [25.852057707087855, 78.23588747168061]
+];
+
+// ================= IMAGE LAYERS =================
+var ortho = L.imageOverlay('ortho.png', bounds, {opacity: 0.9});
+var fcc   = L.imageOverlay('fcc.png', bounds, {opacity: 0.9});
+var ndvi  = L.imageOverlay('ndvi.png', bounds, {opacity: 0.9});
+var ndre  = L.imageOverlay('ndre.png', bounds, {opacity: 0.9});
+
+// ================= HEALTH FUNCTION =================
+function getHealth(ndvi, ndre) {
+    if (ndvi >= 0.7 && ndre >= 0.4) return " Healthy";
+    else if (ndvi >= 0.5) return " Moderate";
+    else return " Stressed";
+}
+
+// ================= AUTO ID DETECTOR =================
+function getFeatureId(properties) {
+    for (let key in properties) {
+        if (key.toLowerCase().includes("id") || key.toLowerCase().includes("plot")) {
+            return properties[key];
+        }
+    }
+    return null;
+}
+
+// ================= DATA =================
+let ndviData = {};
+let geoLayer;
+
+fetch('ndvi.json')
+.then(res => res.json())
+.then(data => {
+
+    data.forEach(row => {
+        let id = String(row.id || row.ID || row.Plot_id).trim();
+        ndviData[id] = row;
+    });
+
+    return fetch('plot.geojson');
+})
+.then(res => res.json())
+.then(geo => {
+
+    geoLayer = L.geoJSON(geo, {
+
+        style: {
+            color: "yellow",
+            weight: 2,
+            fillOpacity: 0
+        },
+
+        onEachFeature: function (feature, layer) {
+
+            layer.on('click', function (e) {
+
+                let rawId = getFeatureId(feature.properties);
+                let id = String(rawId).trim();
+                let d = ndviData[id];
+
+                if (d) {
+                    let ndviVal = parseFloat(d.ndvi);
+                    let ndreVal = parseFloat(d.ndre);
+                    let crop = d.Crop_Type || "N/A";
+                    let health = getHealth(ndviVal, ndreVal);
+
+                    L.popup()
+                        .setLatLng(e.latlng)
+                        .setContent(`
+                            <b>Plot ID:</b> ${id}<br>
+                            <b>Crop Type:</b> ${crop}<br>
+                            <b>NDVI:</b> ${ndviVal.toFixed(3)}<br>
+                            <b>NDRE:</b> ${ndreVal.toFixed(3)}<br>
+                            <b>Health:</b> ${health}
+                        `)
+                        .openOn(map);
+                }
+            });
+        }
+    });
+
+    ortho.addTo(map);
+});
+
+// ================= LEGEND =================
+function showLegend(type) {
+
+    let box = document.getElementById("legendBox");
+    box.style.display = "block";
+
+    if (type === "ndvi") {
+        box.innerHTML = `
+            <b>NDVI Scale</b><br>
+            <div class="gradient" style="background: linear-gradient(to right, red, yellow, green);"></div>
+            <div style="display:flex; justify-content:space-between;">
+                <span>-1</span><span>0</span><span>+1</span>
+            </div>`;
+    }
+
+    if (type === "ndre") {
+        box.innerHTML = `
+            <b>NDRE Scale</b><br>
+            <div class="gradient" style="background: linear-gradient(to right, lightyellow, green);"></div>
+            <div style="display:flex; justify-content:space-between;">
+                <span>-1</span><span>0</span><span>+1</span>
+            </div>`;
+    }
+}
+
+// ================= SWITCH =================
+function switchLayer(type) {
+
+    map.eachLayer(layer => {
+        if (layer instanceof L.ImageOverlay) {
+            map.removeLayer(layer);
+        }
+    });
+
+    if (geoLayer) map.removeLayer(geoLayer);
+    document.getElementById("legendBox").style.display = "none";
+
+    if (type === "ortho") ortho.addTo(map);
+
+    if (type === "plot") {
+        ortho.addTo(map);
+        geoLayer.addTo(map);
+    }
+
+    if (type === "fcc") fcc.addTo(map);
+
+    if (type === "ndvi") {
+        ndvi.addTo(map);
+        showLegend("ndvi");
+    }
+
+    if (type === "ndre") {
+        ndre.addTo(map);
+        showLegend("ndre");
+    }
+}
+
+document.getElementById("layerSelect")
+.addEventListener("change", function () {
+    switchLayer(this.value);
+});
+
+</script>
+
+</body>
+</html>
